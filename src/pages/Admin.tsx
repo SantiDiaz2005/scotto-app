@@ -7,23 +7,30 @@ import { productService } from '../services/product.service';
 import { authService } from '../services/auth.service';
 import { supabase } from '../config/supabase';
 
+interface Category {
+  id: string;
+  name: string;
+}
+
 export const Admin = () => {
   const [activeTab, setActiveTab] = useState<'productos' | 'clientes'>('productos');
   const [loading, setLoading] = useState(true);
-  
-  // ESTADO DE AUTORIZACIÓN ESTRICTA
   const [isAuthorized, setIsAuthorized] = useState(false); 
   
   const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [newCategoryName, setNewCategoryName] = useState('');
+
   const [editingId, setEditingId] = useState<string | null>(null);
-  
   const [editName, setEditName] = useState<string>(''); 
+  const [editCategory, setEditCategory] = useState<string>('General');
   const [editPrice, setEditPrice] = useState<number>(0);
   const [editStock, setEditStock] = useState<number>(0);
   const [editDescription, setEditDescription] = useState<string>(''); 
   
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [filterCategory, setFilterCategory] = useState('TODAS');
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 50;
 
@@ -34,31 +41,25 @@ export const Admin = () => {
 
   const navigate = useNavigate();
 
-  // CANDADO DE SEGURIDAD CON BASE DE DATOS
   useEffect(() => {
     const checkSecurity = async () => {
-      // 1. Vemos si hay sesión
       const { data: { session } } = await supabase.auth.getSession();
-      
       if (!session) {
         navigate('/login');
         return;
       }
 
-      // 2. Buscamos el rol de este usuario en la base de datos
       const { data: profile } = await supabase
         .from('profiles')
         .select('role')
         .eq('id', session.user.id)
         .single();
 
-      // 3. Si no existe o no es admin, lo pateamos al catálogo
       if (!profile || profile.role !== 'admin') {
          navigate('/catalogo');
          return;
       }
 
-      // Si llegó hasta acá, es el ADMIN de verdad. Levantamos el telón.
       setIsAuthorized(true);
       loadData();
     };
@@ -71,8 +72,16 @@ export const Admin = () => {
     try {
       const prodData = await productService.fetchProducts();
       setProducts(prodData);
+      
       const profData = await authService.getProfiles();
       setProfiles(profData);
+
+      const { data: catData } = await supabase
+        .from('categories')
+        .select('*')
+        .order('name', { ascending: true });
+      if (catData) setCategories(catData);
+
     } catch (error) {
       console.error(error);
     } finally {
@@ -80,11 +89,40 @@ export const Admin = () => {
     }
   };
 
-  useEffect(() => { setCurrentPage(1); }, [searchTerm]);
+  useEffect(() => { setCurrentPage(1); }, [searchTerm, filterCategory]);
+
+  // GESTIÓN DE RUBROS
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+
+    const { error } = await supabase.from('categories').insert([{ name: trimmed }]);
+    if (error) {
+      alert("Ese rubro ya existe o hubo un error.");
+    } else {
+      setNewCategoryName('');
+      loadData();
+    }
+  };
+
+  const handleDeleteCategory = async (cat: Category) => {
+    if (cat.name === 'General') {
+      return alert("El rubro General no se puede eliminar.");
+    }
+    const confirmar = window.confirm(`¿Eliminar el rubro "${cat.name}"? Los artículos que estaban ahí pasarán automáticamente a "General".`);
+    if (!confirmar) return;
+
+    // Pasamos los productos de ese rubro a General primero
+    await supabase.from('products').update({ category: 'General' }).eq('category', cat.name);
+    await supabase.from('categories').delete().eq('id', cat.id);
+    loadData();
+  };
 
   const startEditing = (product: Product) => {
     setEditingId(product.id);
     setEditName(product.name); 
+    setEditCategory(product.category || 'General');
     setEditPrice(product.price);
     setEditStock(product.stock || 0);
     setEditDescription(product.description || ''); 
@@ -93,6 +131,7 @@ export const Admin = () => {
   const saveChanges = async (id: string) => {
     await productService.updateProduct(id, { 
       name: editName, 
+      category: editCategory,
       price: editPrice, 
       stock: editStock,
       description: editDescription 
@@ -113,22 +152,14 @@ export const Admin = () => {
     setIsSaving(false);
   };
 
-  // FUNCIÓN PARA ELIMINAR ARTÍCULOS
   const handleDeleteProduct = async (id: string) => {
     const confirmar = window.confirm("¿Estás seguro de que querés eliminar este artículo del catálogo? Esta acción no se puede deshacer.");
-    
     if (confirmar) {
       try {
-        const { error } = await supabase
-          .from('products')
-          .delete()
-          .eq('id', id);
-
+        const { error } = await supabase.from('products').delete().eq('id', id);
         if (error) throw error;
-
         setProducts(products.filter(p => p.id !== id));
         alert("Artículo eliminado correctamente.");
-        
       } catch (error) {
         console.error("Error al eliminar:", error);
         alert("Hubo un error al intentar eliminar el artículo.");
@@ -211,17 +242,18 @@ export const Admin = () => {
     e.target.value = '';
   };
 
-  const filteredProducts = products.filter(p => 
-    p.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    p.category.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredProducts = products.filter(p => {
+    const matchesSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+                          p.category.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesCat = filterCategory === 'TODAS' || p.category === filterCategory;
+    return matchesSearch && matchesCat;
+  });
 
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
   const currentProducts = filteredProducts.slice(indexOfFirstItem, indexOfLastItem);
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage);
 
-  // EL TELÓN: Si no está autorizado todavía, mostramos pantalla negra cargando
   if (!isAuthorized) {
     return (
       <div className="min-h-screen bg-black flex justify-center items-center">
@@ -267,6 +299,7 @@ export const Admin = () => {
             
             <div className="flex flex-col gap-4">
               
+              {/* CARGA MASIVA / MANUAL */}
               <div className="flex flex-col md:flex-row justify-between items-center bg-gray-900 p-4 rounded-lg border border-gray-700 gap-4">
                 <div className="text-white text-center md:text-left">
                   <h3 className="font-bold text-lg flex items-center justify-center md:justify-start gap-2">📄 Carga de Catálogo</h3>
@@ -283,14 +316,65 @@ export const Admin = () => {
                 </div>
               </div>
 
-              <div className="w-full mt-2">
+              {/* GESTOR DE RUBROS */}
+              <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
+                <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 mb-3">
+                  <div>
+                    <h3 className="font-bold text-gray-800 text-sm uppercase tracking-wider">📂 Rubros del Catálogo</h3>
+                    <p className="text-xs text-gray-500">Creá rubros nuevos o tocá la X para borrar uno (sus artículos pasan a General).</p>
+                  </div>
+                  <form onSubmit={handleAddCategory} className="flex gap-2 w-full md:w-auto">
+                    <input
+                      type="text"
+                      placeholder="Nuevo rubro..."
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      className="px-3 py-1.5 border border-gray-300 rounded text-sm focus:border-yellow-600 focus:outline-none bg-white flex-1"
+                    />
+                    <button type="submit" className="bg-yellow-600 hover:bg-yellow-700 text-black font-bold px-4 py-1.5 rounded text-sm transition-colors">
+                      + Agregar
+                    </button>
+                  </form>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {categories.map(cat => (
+                    <span key={cat.id} className="inline-flex items-center gap-1.5 bg-white border border-gray-300 text-gray-700 px-2.5 py-1 rounded-full text-xs font-semibold shadow-sm">
+                      {cat.name}
+                      {cat.name !== 'General' && (
+                        <button
+                          onClick={() => handleDeleteCategory(cat)}
+                          className="text-red-500 hover:text-red-700 font-bold ml-1"
+                          title={`Eliminar rubro ${cat.name}`}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* BUSCADOR Y FILTRO POR RUBRO EN ADMIN */}
+              <div className="flex flex-col md:flex-row gap-3 mt-1">
                 <input
                   type="text"
                   placeholder="🔍 Buscar artículo para editar (ej: alfombra)..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full p-3 border-2 border-gray-300 rounded-lg focus:border-yellow-600 focus:outline-none shadow-sm text-gray-700 font-medium"
+                  className="flex-1 p-3 border-2 border-gray-300 rounded-lg focus:border-yellow-600 focus:outline-none shadow-sm text-gray-700 font-medium"
                 />
+                <select
+                  value={filterCategory}
+                  onChange={(e) => setFilterCategory(e.target.value)}
+                  className="p-3 border-2 border-gray-300 rounded-lg focus:border-yellow-600 focus:outline-none shadow-sm text-gray-700 font-bold bg-white md:w-64"
+                >
+                  <option value="TODAS">📂 Todos los rubros ({products.length})</option>
+                  {categories.map(cat => (
+                    <option key={cat.id} value={cat.name}>
+                      {cat.name} ({products.filter(p => p.category === cat.name).length})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* VISTA MÓVIL */}
@@ -298,7 +382,7 @@ export const Admin = () => {
                 {currentProducts.map(p => (
                   <div key={p.id} className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm flex flex-col gap-2">
                     <div className="flex justify-between items-start">
-                      <span className="text-xs text-gray-500 font-bold uppercase tracking-wider">{p.category}</span>
+                      <span className="text-xs text-yellow-700 bg-yellow-50 border border-yellow-200 px-2 py-0.5 rounded font-bold uppercase tracking-wider">{p.category}</span>
                       <label className="cursor-pointer relative block w-12 h-12 flex-shrink-0" title="Tocar para cambiar foto">
                         {p.image_url ? (
                           <img src={p.image_url} alt={p.name} className="w-12 h-12 object-cover rounded border" />
@@ -311,11 +395,23 @@ export const Admin = () => {
                       </label>
                     </div>
                     
-                    {!editingId && <h4 className="font-bold text-gray-900 leading-tight">{p.name}</h4>}
-                    {p.description && !editingId && <p className="text-sm text-gray-600 italic">{p.description}</p>}
+                    {editingId !== p.id && <h4 className="font-bold text-gray-900 leading-tight">{p.name}</h4>}
+                    {p.description && editingId !== p.id && <p className="text-sm text-gray-600 italic">{p.description}</p>}
                     
                     {editingId === p.id ? (
                       <div className="flex flex-col gap-3 mt-2 p-3 bg-gray-50 rounded border border-gray-200">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-sm font-bold text-gray-600">Rubro:</span>
+                          <select
+                            value={editCategory}
+                            onChange={e => setEditCategory(e.target.value)}
+                            className="w-full p-2 border border-gray-400 rounded text-sm bg-white font-bold text-gray-900"
+                          >
+                            {categories.map(cat => (
+                              <option key={cat.id} value={cat.name}>{cat.name}</option>
+                            ))}
+                          </select>
+                        </div>
                         <div className="flex flex-col gap-1">
                           <span className="text-sm font-bold text-gray-600">Nombre del artículo:</span>
                           <input 
@@ -381,7 +477,7 @@ export const Admin = () => {
                     <tr>
                       <th className="p-4 w-16">Foto</th>
                       <th className="p-4">Producto</th>
-                      <th className="p-4">Categoría</th>
+                      <th className="p-4">Rubro</th>
                       <th className="p-4 text-right">Precio</th>
                       <th className="p-4 text-center">Stock</th>
                       <th className="p-4 text-center">Acciones</th>
@@ -421,7 +517,17 @@ export const Admin = () => {
                                 className="w-full p-1.5 border border-gray-400 rounded text-sm" 
                               />
                             </td>
-                            <td className="p-4 text-sm text-gray-500">{p.category}</td>
+                            <td className="p-4">
+                              <select
+                                value={editCategory}
+                                onChange={e => setEditCategory(e.target.value)}
+                                className="p-1.5 border border-gray-400 rounded text-sm font-semibold text-gray-900 bg-white"
+                              >
+                                {categories.map(cat => (
+                                  <option key={cat.id} value={cat.name}>{cat.name}</option>
+                                ))}
+                              </select>
+                            </td>
                             <td className="p-4 text-right">$<input type="number" value={editPrice} onChange={e => setEditPrice(Number(e.target.value))} className="w-24 p-1 border border-gray-400 rounded text-right ml-1" /></td>
                             <td className="p-4 text-center"><input type="number" value={editStock} onChange={e => setEditStock(Number(e.target.value))} className="w-20 p-1 border border-gray-400 rounded text-center" /> unid.</td>
                             <td className="p-4 flex justify-center gap-2">
@@ -435,7 +541,11 @@ export const Admin = () => {
                               <p className="font-semibold text-gray-800">{p.name}</p>
                               {p.description && <p className="text-xs text-gray-500 mt-1 italic">{p.description}</p>}
                             </td>
-                            <td className="p-4 text-sm text-gray-500">{p.category}</td>
+                            <td className="p-4">
+                              <span className="bg-gray-100 border border-gray-300 text-gray-700 px-2.5 py-1 rounded text-xs font-bold">
+                                {p.category}
+                              </span>
+                            </td>
                             <td className="p-4 text-right font-bold text-green-700">${p.price.toLocaleString('es-AR')}</td>
                             <td className="p-4 text-center"><span className={`px-3 py-1 rounded-full text-xs font-bold ${p.stock > 0 ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>{p.stock} unid.</span></td>
                             <td className="p-4 text-center">
@@ -515,6 +625,7 @@ export const Admin = () => {
         </div>
       </div>
 
+      {/* MODAL CREAR PRODUCTO CON SELECTOR DE RUBROS */}
       {showCreateModal && (
         <div className="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden">
@@ -530,8 +641,16 @@ export const Admin = () => {
               </div>
               
               <div>
-                <label className="block text-sm font-bold text-gray-700 mb-1">Categoría</label>
-                <input type="text" value={newProduct.category} onChange={e => setNewProduct({...newProduct, category: e.target.value})} className="w-full border border-gray-300 rounded p-2 focus:border-yellow-600 focus:outline-none" />
+                <label className="block text-sm font-bold text-gray-700 mb-1">Rubro / Categoría</label>
+                <select
+                  value={newProduct.category}
+                  onChange={e => setNewProduct({...newProduct, category: e.target.value})}
+                  className="w-full border border-gray-300 rounded p-2 focus:border-yellow-600 focus:outline-none bg-white font-semibold"
+                >
+                  {categories.map(cat => (
+                    <option key={cat.id} value={cat.name}>{cat.name}</option>
+                  ))}
+                </select>
               </div>
 
               <div>
