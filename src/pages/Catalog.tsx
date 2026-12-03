@@ -17,6 +17,10 @@ export const Catalog = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('TODOS');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // Multiplicador general para estimar precio de reventa / posible venta
+  const [globalMultiplier, setGlobalMultiplier] = useState<number | null>(1.5);
+  const [globalMultiplierText, setGlobalMultiplierText] = useState<string>('1.5');
+
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [showProfile, setShowProfile] = useState(false);
@@ -248,6 +252,33 @@ export const Catalog = () => {
                 </div>
               )}
 
+              {/* Barra de Multiplicador General para reventa */}
+              <div className="mb-4 bg-white p-3 rounded-lg border border-gray-200 shadow-sm flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-gray-600">
+                  <span className="font-bold text-gray-800">Calculadora de reventa:</span> ingresá un multiplicador general para estimar el precio de <span className="font-bold text-blue-800">Posible venta</span>.
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-gray-500">Mult. general:</span>
+                  <div className="inline-flex items-center bg-gray-50 border border-gray-300 rounded px-2 py-1">
+                    <span className="text-xs font-bold text-gray-500 mr-1">x</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={globalMultiplierText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setGlobalMultiplierText(val);
+                        const num = parseFloat(val.replace(',', '.'));
+                        if (!Number.isNaN(num) && num > 0) {
+                          setGlobalMultiplier(num);
+                        }
+                      }}
+                      className="w-14 bg-transparent text-sm font-bold text-gray-800 focus:outline-none text-center"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {loading ? (
                 <p className="text-center text-gray-500 mt-10 font-medium">Cargando catálogo...</p>
               ) : filteredProducts.length === 0 ? (
@@ -257,7 +288,11 @@ export const Catalog = () => {
               ) : (
                 <div className="flex flex-col gap-3">
                   {currentProducts.map(product => (
-                    <ProductCard key={product.id} product={product} />
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      globalMultiplier={globalMultiplier}
+                    />
                   ))}
                 </div>
               )}
