@@ -113,7 +113,6 @@ export const Admin = () => {
     const confirmar = window.confirm(`¿Eliminar el rubro "${cat.name}"? Los artículos que estaban ahí pasarán automáticamente a "General".`);
     if (!confirmar) return;
 
-    // Pasamos los productos de ese rubro a General primero
     await supabase.from('products').update({ category: 'General' }).eq('category', cat.name);
     await supabase.from('categories').delete().eq('id', cat.id);
     loadData();
@@ -203,6 +202,7 @@ export const Admin = () => {
     }
   };
 
+ // CARGA INTELIGENTE DE EXCEL (ACTUALIZA EXISTENTES Y CREA NUEVOS)
   const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -210,6 +210,17 @@ export const Admin = () => {
     setLoading(true);
     const reader = new FileReader();
     
+    const normalizeText = (text: string) => {
+      return text
+        .toLowerCase()
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // Saca tildes (ej: Línea -> linea)
+        .replace(/\blinea\b/g, "") // Saca la palabra "linea"
+        .replace(/\bstandard\b/g, "std") // Convierte "standard" en "std"
+        .replace(/\btrasera\b/g, "tr") // Convierte "trasera" en "tr"
+        .replace(/\s+/g, " ") // Junta espacios dobles en uno solo
+        .trim();
+    };
+
     reader.onload = async (evt) => {
       try {
         const bstr = evt.target?.result;
@@ -218,22 +229,49 @@ export const Admin = () => {
         const ws = wb.Sheets[wsname];
         const data = XLSX.utils.sheet_to_json(ws);
 
-        const productsToAdd = data.map((row: any) => ({
-          name: row['Nombre'] || row['Descripción'] || row['Descripcion'] || 'Sin nombre',
-          category: row['Categoría'] || row['Categoria'] || 'General',
-          price: Number(row['Precio']) || Number(row['Costo']) || 0,
-          stock: Number(row['Stock']) || Number(row['Cantidad']) || 100,
-          is_active: true,
-          description: row['Detalle'] || '',
-          image_url: null
-        }));
+        let updatedCount = 0;
+        const productsToCreate: any[] = [];
 
-        await productService.createProductsBulk(productsToAdd);
-        alert(`¡Éxito! Se importaron ${productsToAdd.length} productos nuevos.`);
+        for (const row of data as any[]) {
+          const rawName = row['Producto'] || row['Nombre'] || row['Descripción'] || row['Descripcion'];
+          if (!rawName) continue;
+
+          const cleanName = String(rawName).trim();
+          const normalizedExcelName = normalizeText(cleanName);
+          const newPrice = Number(row['Precio']) || Number(row['Costo']) || 0;
+
+          // Comparamos usando la versión normalizada
+          const existingProduct = products.find(
+            p => normalizeText(p.name) === normalizedExcelName
+          );
+
+          if (existingProduct) {
+            await productService.updateProduct(existingProduct.id, {
+              price: newPrice
+            });
+            updatedCount++;
+          } else {
+            productsToCreate.push({
+              name: cleanName,
+              category: row['Categoría'] || row['Categoria'] || 'General',
+              price: newPrice,
+              stock: Number(row['Stock']) || Number(row['Cantidad']) || 100,
+              is_active: true,
+              description: row['Detalle'] || (row['Marca'] ? `${row['Marca']} ${row['Línea'] || ''}`.trim() : ''),
+              image_url: null
+            });
+          }
+        }
+
+        if (productsToCreate.length > 0) {
+          await productService.createProductsBulk(productsToCreate);
+        }
+
+        alert(`¡Proceso terminado!\n✅ Precios actualizados: ${updatedCount}\n🆕 Artículos nuevos creados: ${productsToCreate.length}`);
         loadData();
       } catch (err) {
         console.error(err);
-        alert("Error al procesar el Excel.");
+        alert("Error al procesar el Excel. Verificá que tenga columnas 'Producto' (o 'Nombre') y 'Precio'.");
       } finally {
         setLoading(false);
       }
@@ -303,7 +341,7 @@ export const Admin = () => {
               <div className="flex flex-col md:flex-row justify-between items-center bg-gray-900 p-4 rounded-lg border border-gray-700 gap-4">
                 <div className="text-white text-center md:text-left">
                   <h3 className="font-bold text-lg flex items-center justify-center md:justify-start gap-2">📄 Carga de Catálogo</h3>
-                  <p className="text-xs text-gray-400 mt-1">Subí el Excel maestro o agregá artículos unitarios.</p>
+                  <p className="text-xs text-gray-400 mt-1">Subí el Excel para actualizar precios o sumar artículos nuevos.</p>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
                   <label className="w-full sm:w-auto text-center bg-blue-600 hover:bg-blue-700 text-white px-5 py-2 rounded font-bold shadow-sm transition-colors cursor-pointer text-sm">
